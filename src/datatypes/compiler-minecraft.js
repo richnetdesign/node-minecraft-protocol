@@ -5,6 +5,7 @@ const minecraft = require('./minecraft')
 module.exports = {
   Read: {
     varlong: ['native', minecraft.varlong[0]],
+    lpvec3: ['native', minecraft.lpvec3[0]],
     UUID: ['native', (buffer, offset) => {
       return {
         value: UUID.stringify(buffer.slice(offset, 16 + offset)),
@@ -74,6 +75,7 @@ if (n !== 0) {
   },
   Write: {
     varlong: ['native', minecraft.varlong[1]],
+    lpvec3: ['native', minecraft.lpvec3[1]],
     UUID: ['native', (value, buffer, offset) => {
       const buf = value.length === 32 ? Buffer.from(value, 'hex') : UUID.parse(value)
       buf.copy(buffer, offset)
@@ -139,6 +141,7 @@ return offset
   },
   SizeOf: {
     varlong: ['native', minecraft.varlong[2]],
+    lpvec3: ['native', minecraft.lpvec3[2]],
     UUID: ['native', 16],
     restBuffer: ['native', (value) => {
       return value.length

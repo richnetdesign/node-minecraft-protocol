@@ -4,6 +4,7 @@ const nbt = require('prismarine-nbt')
 const UUID = require('uuid-1345')
 const zlib = require('zlib')
 const [readVarInt, writeVarInt, sizeOfVarInt] = require('protodef').types.varint
+const PartialReadError = require('protodef').utils.PartialReadError
 
 module.exports = {
   varlong: [readVarLong, writeVarLong, sizeOfVarLong],
@@ -11,9 +12,11 @@ module.exports = {
   compressedNbt: [readCompressedNbt, writeCompressedNbt, sizeOfCompressedNbt],
   restBuffer: [readRestBuffer, writeRestBuffer, sizeOfRestBuffer],
   entityMetadataLoop: [readEntityMetadata, writeEntityMetadata, sizeOfEntityMetadata],
-  topBitSetTerminatedArray: [readTopBitSetTerminatedArray, writeTopBitSetTerminatedArray, sizeOfTopBitSetTerminatedArray]
+  topBitSetTerminatedArray: [readTopBitSetTerminatedArray, writeTopBitSetTerminatedArray, sizeOfTopBitSetTerminatedArray],
+  lpvec3: [readLpVec3, writeLpVec3, sizeOfLpVec3]
 }
-const PartialReadError = require('protodef').utils.PartialReadError
+const LP_ABS_MAX = 1.7179869183e10
+const LP_ABS_MIN = 3.051944088384301e-5
 
 function readVarLong (buffer, offset) {
   return readVarInt(buffer, offset)
@@ -179,4 +182,86 @@ function sizeOfTopBitSetTerminatedArray (value, { type }) {
     size += this.sizeOf(value[i], type, {})
   }
   return size
+}
+
+function readLpVec3 (buffer, offset) {
+  if (offset + 1 > buffer.length) throw new PartialReadError()
+  const first = buffer.readUInt8(offset)
+  if (first === 0) {
+    return { value: { x: 0, y: 0, z: 0 }, size: 1 }
+  }
+  if (offset + 6 > buffer.length) throw new PartialReadError()
+  const second = buffer.readUInt8(offset + 1)
+  const low = buffer.readUInt32BE(offset + 2)
+  const packed = (BigInt(low) << 16n) | (BigInt(second) << 8n) | BigInt(first)
+  let magnitude = first & 0x3
+  let cursor = offset + 6
+  if ((first & 0x4) !== 0) {
+    const { value, size } = readVarInt(buffer, cursor)
+    cursor += size
+    magnitude |= (value >>> 0) << 2
+  }
+  const unpack = bits => Math.min(Number(bits & 0x7fffn), 32766) * 2 / 32766 - 1
+  const xPacked = packed >> 3n
+  const yPacked = packed >> 18n
+  const zPacked = packed >> 33n
+  return {
+    value: {
+      x: unpack(xPacked) * magnitude,
+      y: unpack(yPacked) * magnitude,
+      z: unpack(zPacked) * magnitude
+    },
+    size: cursor - offset
+  }
+}
+
+function sanitizeLpComponent (value) {
+  if (Number.isNaN(value)) return 0
+  if (value > LP_ABS_MAX) return LP_ABS_MAX
+  if (value < -LP_ABS_MAX) return -LP_ABS_MAX
+  return value
+}
+
+function packLpComponent (value) {
+  const normalized = Math.max(0, Math.min(1, value * 0.5 + 0.5))
+  return Math.round(normalized * 32766)
+}
+
+function writeLpVec3 (value, buffer, offset) {
+  const v = value || { x: 0, y: 0, z: 0 }
+  const x = sanitizeLpComponent(v.x ?? 0)
+  const y = sanitizeLpComponent(v.y ?? 0)
+  const z = sanitizeLpComponent(v.z ?? 0)
+  const maxAbs = Math.max(Math.abs(x), Math.abs(y), Math.abs(z))
+  if (maxAbs < LP_ABS_MIN) {
+    buffer.writeUInt8(0, offset)
+    return offset + 1
+  }
+  const scale = Math.ceil(maxAbs)
+  const needsContinuation = (scale & 0x3) !== scale
+  const head = needsContinuation ? (scale & 0x3) | 0x4 : scale
+  const combined = BigInt(head) |
+    (BigInt(packLpComponent(x / scale)) << 3n) |
+    (BigInt(packLpComponent(y / scale)) << 18n) |
+    (BigInt(packLpComponent(z / scale)) << 33n)
+  buffer.writeUInt8(Number(combined & 0xffn), offset)
+  buffer.writeUInt8(Number((combined >> 8n) & 0xffn), offset + 1)
+  buffer.writeUInt32BE(Number(combined >> 16n), offset + 2)
+  let cursor = offset + 6
+  if (needsContinuation) {
+    cursor = writeVarInt(scale >> 2, buffer, cursor)
+  }
+  return cursor
+}
+
+function sizeOfLpVec3 (value) {
+  const v = value || { x: 0, y: 0, z: 0 }
+  const x = sanitizeLpComponent(v.x ?? 0)
+  const y = sanitizeLpComponent(v.y ?? 0)
+  const z = sanitizeLpComponent(v.z ?? 0)
+  const maxAbs = Math.max(Math.abs(x), Math.abs(y), Math.abs(z))
+  if (maxAbs < LP_ABS_MIN) return 1
+  const scale = Math.ceil(maxAbs)
+  const needsContinuation = (scale & 0x3) !== scale
+  return 6 + (needsContinuation ? sizeOfVarInt(scale >> 2) : 0)
 }
